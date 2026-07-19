@@ -1,9 +1,11 @@
 name: ML Pipeline CI/CD
 
 # A push to main triggers the whole loop automatically: tests, then the
-# data-validation -> train -> evaluate(gate) -> register -> deploy pipeline.
-# If the quality gate fails, the job fails and nothing is "deployed" —
-# exactly the automated guardrail this project demonstrates.
+# data-validation -> train -> evaluate(gate) -> monitor(drift) -> register ->
+# deploy pipeline. If the quality gate fails, the job fails and nothing is
+# "deployed" — exactly the automated guardrail this project demonstrates.
+# The monitor stage never fails the job — drift is a structured warning in
+# the pipeline output, not a deploy blocker.
 on:
   push:
     branches: [main]
@@ -26,7 +28,7 @@ jobs:
         run: pytest -q
 
   pipeline:
-    name: Train · Evaluate · Register · Deploy
+    name: Train · Evaluate · Monitor · Register · Deploy
     needs: test                     # only run the pipeline if tests pass
     runs-on: ubuntu-latest
     steps:
@@ -37,7 +39,7 @@ jobs:
       - name: Install
         run: pip install -e ".[dev]"
 
-      - name: Run pipeline (validate -> train -> evaluate gate -> register -> deploy)
+      - name: Run pipeline (validate -> train -> evaluate gate -> monitor drift -> register -> deploy)
         run: python run_pipeline.py --min-accuracy 0.90 --min-f1 0.90
 
       - name: Upload model registry artifact

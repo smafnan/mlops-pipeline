@@ -8,6 +8,7 @@ that "a model on someone's laptop" lacks.
 Layout on disk:
     registry/
       index.json                 # list of versions + the production pointer
+      reference_sample.csv       # latest training-feature snapshot (drift baseline)
       v1/model.joblib + meta.json
       v2/...
 """
@@ -19,9 +20,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
+import pandas as pd
 
 
 class ModelRegistry:
+    REFERENCE_FILENAME = "reference_sample.csv"
+
     def __init__(self, root: str | Path = "registry") -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
@@ -75,3 +79,17 @@ class ModelRegistry:
 
     def list_versions(self) -> list[dict]:
         return self._read_index()["versions"]
+
+    # --- drift-monitoring reference snapshot ---------------------------- #
+    def save_reference_sample(self, frame: pd.DataFrame) -> None:
+        """Persist a feature snapshot to serve as the drift-reference baseline
+        for the next pipeline run's monitor stage."""
+        frame.to_csv(self.root / self.REFERENCE_FILENAME, index=False)
+
+    def load_reference_sample(self) -> pd.DataFrame | None:
+        """Load the reference snapshot saved by a previous run, or ``None`` if
+        this is the first run and no baseline has been established yet."""
+        path = self.root / self.REFERENCE_FILENAME
+        if not path.exists():
+            return None
+        return pd.read_csv(path)

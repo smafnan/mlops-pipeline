@@ -154,3 +154,40 @@ def test_pipeline_blocks_on_bad_data(tmp_path):
     bad.iloc[0, 0] = np.nan
     result = run_pipeline(bad, registry_dir=tmp_path / "registry")
     assert not result.succeeded and result.stage == "validate"
+
+
+# --- pipeline + monitor integration ----------------------------------------- #
+
+def test_pipeline_monitor_establishes_baseline_on_first_run(tmp_path, frame):
+    reg_dir = tmp_path / "registry"
+    result = run_pipeline(frame, registry_dir=reg_dir)
+    assert result.succeeded
+    # No prior reference on a fresh registry -> not checked, but a baseline is
+    # written for the next run to compare against.
+    assert result.drift["checked"] is False
+    assert (reg_dir / "reference_sample.csv").exists()
+
+
+def test_pipeline_monitor_reports_no_drift_on_stable_data(tmp_path, frame):
+    reg_dir = tmp_path / "registry"
+    run_pipeline(frame, registry_dir=reg_dir)            # establishes the baseline
+    result = run_pipeline(frame, registry_dir=reg_dir)    # same data again
+    assert result.succeeded
+    assert result.drift["checked"] is True
+    assert result.drift["drift_detected"] is False
+
+
+def test_pipeline_monitor_reports_drift_on_shifted_current_data(tmp_path, frame):
+    reg_dir = tmp_path / "registry"
+    run_pipeline(frame, registry_dir=reg_dir)  # establishes the baseline
+
+    feats = feature_columns(frame)
+    shifted = frame[feats].copy()
+    shifted[feats[0]] = shifted[feats[0]] + shifted[feats[0]].std() * 5
+
+    result = run_pipeline(frame, registry_dir=reg_dir, current_data=shifted)
+    # Drift is a structured warning, not a gate -> the pipeline still deploys.
+    assert result.succeeded and result.deployed
+    assert result.drift["checked"] is True
+    assert result.drift["drift_detected"] is True
+    assert feats[0] in result.drift["drifted_features"]
