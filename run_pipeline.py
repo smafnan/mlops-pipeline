@@ -14,7 +14,7 @@ import argparse
 import json
 import sys
 
-from src.mlpipeline import feature_columns, load_data, run_pipeline
+from mlpipeline import feature_columns, load_data, run_pipeline
 
 
 def main(argv=None) -> int:

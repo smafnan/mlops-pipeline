@@ -31,15 +31,16 @@ written by the *previous* run; the first run on a fresh registry has no
 reference yet, so it just establishes the baseline (`drift.checked == False`).
 Callers can also pass an explicit `current_data` sample (and
 `run_pipeline.py --simulate-drift` does, for a demo) to check a specific batch
-against the baseline. See [Limitations](#limitations) for the CI-specific
-caveat: since `registry/` isn't persisted across CI runs, every CI run currently
-starts from a fresh baseline rather than comparing against a truly prior run.
+against the baseline. In CI, `registry/` (including this reference snapshot)
+is restored from the previous successful run's build artifact, so this
+comparison is against a genuinely prior push — see [CI persistence](#ci-persistence-of-the-registry)
+below.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    A[push / pull_request] --> B["pytest (20+ tests)"]
+    A[push / pull_request] --> B["pytest (23 tests)"]
     B -->|pass| C["validate<br/>schema · nulls · numeric ·<br/>non-negative · class balance"]
     C -->|bad data| X1[["FAIL — nothing deployed"]]
     C -->|ok| D["train<br/>StandardScaler + RandomForest"]
@@ -53,16 +54,24 @@ flowchart LR
     M -.reads prior baseline / writes new one.-> R
 ```
 
-Note on the registry as run in CI today: each job starts from a clean checkout,
-and `registry/` is gitignored and not restored from a previous run's artifact —
-so in the current CI configuration every push registers and promotes `v1` from
-scratch rather than accumulating version history across pushes. This also means
-the monitor stage's reference snapshot (`registry/reference_sample.csv`) starts
-fresh every CI run, so CI always reports `drift.checked == False` (baseline
-established) rather than a comparison against a genuinely prior push. Run
-locally against the same `registry/` directory across multiple invocations and
-both the versioning/audit-trail behavior and the drift comparison work as
-intended (see `registry.py`, `pipeline.py`, and the tests in
+### CI persistence of the registry
+
+`registry/` is gitignored (it holds binary model files), so CI persists it
+across runs via the `model-registry` build artifact instead of committing it:
+each `pipeline` job looks up the last successful run of this workflow on the
+same branch (`gh run list`), restores its `model-registry` artifact into
+`registry/` with `actions/download-artifact` before running the pipeline, and
+re-uploads the updated directory with `actions/upload-artifact` afterwards. So
+`registry.register()` appends onto the restored `index.json` (`v1`, `v2`, `v3`,
+…) instead of resetting every run, and the monitor stage's reference snapshot
+(`registry/reference_sample.csv`) carries forward too, so `drift.checked` is
+`true` (a real comparison against the previous push) on every run after the
+first. The restore step is best-effort (`continue-on-error: true`) so the very
+first run — or a run with no prior artifact to find — still starts a fresh
+baseline instead of failing. Run locally against the same `registry/`
+directory across multiple invocations and you'll see the same
+versioning/audit-trail and drift-comparison behavior (see `registry.py`,
+`pipeline.py`, `.github/workflows/ci.yml`, and the tests in
 `tests/test_pipeline.py`).
 
 ## Quickstart
@@ -74,7 +83,7 @@ pip install -e ".[dev]"
 python run_pipeline.py                       # full pipeline -> deploys if it passes
 python run_pipeline.py --min-accuracy 1.01   # force the gate to block (demo)
 python run_pipeline.py --simulate-drift      # force the monitor stage to warn (demo)
-pytest -q                                    # 18 tests
+pytest -q                                    # 23 tests
 ```
 
 Example output:
@@ -96,8 +105,10 @@ DEPLOYED version v2 to production.
 
 CI (`.github/workflows/ci.yml`) runs the same two commands (`pytest -q`, then
 `python run_pipeline.py --min-accuracy 0.90 --min-f1 0.90`) on every push and
-pull request to `main`, and uploads `registry/` as a build artifact when the
-pipeline succeeds.
+pull request to `main`. It restores `registry/` from the last successful run's
+`model-registry` build artifact before running the pipeline, and re-uploads it
+when the pipeline succeeds — see [CI persistence](#ci-persistence-of-the-registry)
+above.
 
 ## Project structure
 
@@ -113,7 +124,8 @@ src/mlpipeline/
 └── pipeline.py   # orchestrator: validate -> train -> evaluate -> monitor -> register -> deploy
 run_pipeline.py    # CLI entrypoint (what CI calls); exits non-zero on any failure
 .github/workflows/ci.yml   # push/PR-triggered CI: tests, then the pipeline
-tests/test_pipeline.py     # 18 tests: every stage, gate pass/block, drift (unit + pipeline), end-to-end
+tests/test_pipeline.py     # 19 tests: every stage, gate pass/block, drift (unit + pipeline), end-to-end
+tests/test_cli.py          # 4 tests: run_pipeline.py CLI entry point (subprocess)
 ```
 
 ## Key design decisions
@@ -144,13 +156,12 @@ tests/test_pipeline.py     # 18 tests: every stage, gate pass/block, drift (unit
 
 ## Limitations
 
-- **The registry doesn't persist across CI runs as currently configured.** Every
-  push starts from an empty `registry/` directory (it's gitignored, and CI
-  doesn't restore a prior run's artifact), so version numbers reset to `v1`
-  each time rather than accumulating a real history in the CI environment. This
-  also means the monitor stage's reference snapshot resets every CI run (see
-  the note under Architecture above) — each CI run establishes a fresh baseline
-  rather than comparing against a genuinely prior push.
+- **The registry persists across CI runs via a build artifact, not a durable
+  store.** GitHub Actions artifacts expire (90 days by default) and are scoped
+  to the branch's run history, so a long enough gap between pushes, or a
+  deleted workflow run, can still lose continuity and fall back to a fresh
+  baseline. A production setup would persist `registry/` to external storage
+  (S3/GCS, a database, or a real model registry service) instead.
 - **The quality gate is close to unfalsifiable on this dataset.** Wine is small
   and easily separable, so a RandomForest reaches ~1.0 accuracy/F1 routinely;
   the gate is only demonstrably shown blocking via an artificial
@@ -165,10 +176,9 @@ tests/test_pipeline.py     # 18 tests: every stage, gate pass/block, drift (unit
 
 ## Roadmap
 
-- Persist the registry (and the drift reference snapshot) across CI runs
-  (`actions/cache`, artifact restore, or external storage such as S3/GCS) so
-  versioning, the production pointer, and drift comparisons reflect real
-  history instead of resetting every push.
+- Move the registry (and the drift reference snapshot) off build artifacts and
+  onto durable external storage (e.g. S3/GCS, or a database) so history
+  survives artifact expiry and isn't scoped to a single branch's run log.
 - Run the monitor stage against a genuinely independent "live" data source
   (rather than this run's own held-out split) once one exists, and consider a
   scheduled (non-push-triggered) drift check for a deployed model between

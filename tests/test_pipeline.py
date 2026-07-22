@@ -109,6 +109,26 @@ def test_registry_versions_increment(tmp_path, frame):
     assert len(reg.list_versions()) == 2
 
 
+def test_registry_accumulates_across_new_instances(tmp_path, frame):
+    """Simulates what CI's artifact restore/upload round-trip relies on: a
+    fresh ModelRegistry pointed at a directory restored from a previous run
+    must continue the version sequence, not reset to v1."""
+    reg_dir = tmp_path / "registry"
+    X_tr, _, y_tr, _ = split(frame)
+    m = train(X_tr, y_tr)
+
+    first_run = ModelRegistry(reg_dir)
+    assert first_run.register(m, {"accuracy": 0.9}) == "v1"
+
+    # "Next CI run": a brand-new instance over the same restored directory.
+    second_run = ModelRegistry(reg_dir)
+    assert second_run.register(m, {"accuracy": 0.95}) == "v2"
+
+    third_run = ModelRegistry(reg_dir)
+    assert third_run.register(m, {"accuracy": 0.93}) == "v3"
+    assert len(third_run.list_versions()) == 3
+
+
 # --- drift monitoring ------------------------------------------------------ #
 
 def test_no_drift_on_identical_data(frame):
